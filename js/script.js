@@ -612,36 +612,15 @@ document.addEventListener("DOMContentLoaded", initFloatingFlowers);
   if (!form) return;
 
   var ADMIN_PASSWORD = "123456";
-  var DB_REF = "adhil_fareeda_wishes";
+  var API_OBJECT_ID = "ff808181a2289a8e01a299dc24790cea";
+  var API_URL = "https://api.restful-api.dev/objects/" + API_OBJECT_ID;
+  var API_OBJECT_NAME = "Adhil & Fareeda Nikah Wishes";
   var LOCAL_KEY = "adhil_fareeda_wishes_data";
 
   var isAdmin = sessionStorage.getItem("wishesAdminAuthed") === "true";
   var displayLimit = 5;
   var allWishes = [];
   var showingAll = false;
-  var database = null;
-
-  // Initialize Firebase Realtime Database
-  var firebaseConfig = {
-    apiKey: "AIzaSyAnbLrIfm_MUUzA9V-bvc83n1wUA2Ys0PA",
-    authDomain: "sajjad-ayesha-wedding.firebaseapp.com",
-    databaseURL: "https://sajjad-ayesha-wedding-default-rtdb.asia-southeast1.firebasedatabase.app",
-    projectId: "sajjad-ayesha-wedding",
-    storageBucket: "sajjad-ayesha-wedding.firebasestorage.app",
-    messagingSenderId: "951387094771",
-    appId: "1:951387094771:web:dd233c820e672126b4c186"
-  };
-
-  try {
-    if (typeof firebase !== "undefined") {
-      if (!firebase.apps.length) {
-        firebase.initializeApp(firebaseConfig);
-      }
-      database = firebase.database();
-    }
-  } catch (e) {
-    console.warn("Firebase initialization warning (using local fallback):", e);
-  }
 
   function getLocalWishes() {
     try {
@@ -656,6 +635,38 @@ document.addEventListener("DOMContentLoaded", initFloatingFlowers);
     try {
       localStorage.setItem(LOCAL_KEY, JSON.stringify(list));
     } catch (e) {}
+  }
+
+  function extractWishes(payload) {
+    if (payload && payload.data && Array.isArray(payload.data.wishes)) {
+      return payload.data.wishes;
+    }
+    return [];
+  }
+
+  function fetchRemoteWishes() {
+    return fetch(API_URL, { method: "GET", cache: "no-store" })
+      .then(function (res) {
+        if (!res.ok) throw new Error("GET failed: " + res.status);
+        return res.json();
+      })
+      .then(function (json) {
+        return extractWishes(json);
+      });
+  }
+
+  function putRemoteWishes(list) {
+    return fetch(API_URL, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: API_OBJECT_NAME,
+        data: { wishes: list }
+      })
+    }).then(function (res) {
+      if (!res.ok) throw new Error("PUT failed: " + res.status);
+      return res.json();
+    });
   }
 
   // Format timestamp nicely
@@ -717,13 +728,12 @@ document.addEventListener("DOMContentLoaded", initFloatingFlowers);
       delBtn.innerHTML = '<i class="fas fa-trash-alt"></i>';
       delBtn.addEventListener("click", function () {
         if (window.confirm('Delete wish from "' + wish.name + '"?')) {
-          if (database && wish.id) {
-            database.ref(DB_REF + "/" + wish.id).remove();
-          }
-          // Also remove from local
           allWishes = allWishes.filter(function (w) { return w.id !== wish.id; });
           saveLocalWishes(allWishes);
           displayWishes();
+          putRemoteWishes(allWishes).catch(function (err) {
+            console.warn("Failed to sync wish deletion:", err);
+          });
         }
       });
       item.appendChild(delBtn);
@@ -736,7 +746,7 @@ document.addEventListener("DOMContentLoaded", initFloatingFlowers);
     if (!wishesList || !wishesDisplay) return;
     wishesList.innerHTML = "";
 
-    if (!isAdmin || allWishes.length === 0) {
+    if (allWishes.length === 0) {
       wishesDisplay.style.display = "none";
       return;
     }
@@ -766,36 +776,25 @@ document.addEventListener("DOMContentLoaded", initFloatingFlowers);
     displayWishes();
   }
 
-  // Load from Firebase Realtime Database
+  // Load cached wishes immediately, then sync live list from restful-api.dev via GET
   function loadWishes() {
-    if (database) {
-      var ref = database.ref(DB_REF);
-      ref.on("value", function (snapshot) {
-        var remote = [];
-        var val = snapshot.val();
-        if (val) {
-          Object.keys(val).forEach(function (k) {
-            var item = val[k];
-            item.id = k;
-            remote.push(item);
-          });
-        }
-        if (remote.length > 0) {
-          allWishes = remote;
-          saveLocalWishes(allWishes);
-        } else {
-          allWishes = getLocalWishes();
-        }
-        allWishes.sort(function (a, b) { return (b.timestamp || 0) - (a.timestamp || 0); });
+    var cached = getLocalWishes();
+    if (cached.length > 0) {
+      allWishes = cached;
+      displayWishes();
+    }
+
+    fetchRemoteWishes()
+      .then(function (remote) {
+        allWishes = remote;
+        saveLocalWishes(allWishes);
         displayWishes();
-      }, function () {
+      })
+      .catch(function (err) {
+        console.warn("Could not load remote wishes, using local cache:", err);
         allWishes = getLocalWishes();
         displayWishes();
       });
-    } else {
-      allWishes = getLocalWishes();
-      displayWishes();
-    }
   }
 
   // Check URL query ?admin=1
@@ -897,33 +896,39 @@ document.addEventListener("DOMContentLoaded", initFloatingFlowers);
         }
       }, 3500);
 
-      if (isAdmin && wishesDisplay) {
+      if (wishesDisplay) {
         setTimeout(function () {
           wishesDisplay.scrollIntoView({ behavior: "smooth", block: "nearest" });
         }, 300);
       }
     }
 
-    // Save to Firebase
-    if (database) {
-      var newRef = database.ref(DB_REF).push();
-      wish.id = newRef.key;
-      newRef.set(wish, function (err) {
-        if (err) {
-          console.warn("Firebase save error, saved locally:", err);
-        }
+    wish.id = "wish_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+
+    // Fetch latest remote list, prepend new wish, and save back with PUT
+    fetchRemoteWishes()
+      .catch(function () {
+        return getLocalWishes();
+      })
+      .then(function (latest) {
+        var updated = [wish].concat(Array.isArray(latest) ? latest : []);
+        return putRemoteWishes(updated).then(function () {
+          return updated;
+        });
+      })
+      .then(function (updated) {
+        allWishes = updated;
+        saveLocalWishes(allWishes);
+        displayWishes();
+        onComplete();
+      })
+      .catch(function (err) {
+        console.warn("REST API save error, cached locally:", err);
         allWishes.unshift(wish);
         saveLocalWishes(allWishes);
         displayWishes();
         onComplete();
       });
-    } else {
-      wish.id = "local_" + Date.now();
-      allWishes.unshift(wish);
-      saveLocalWishes(allWishes);
-      displayWishes();
-      onComplete();
-    }
   });
 
   updateAdminUI();
